@@ -389,7 +389,7 @@ push rbp  mov rbp,rsp      mov eax, 0            call input
 0x401c04  mov    [fixed_stack_top], base+0x801000
 ```
 
-GDB 里的证据：
+GDB：
 
 ```
 gef➤  info proc mappings
@@ -403,7 +403,7 @@ gef➤  info proc mappings
 
 ### 5.2 帧布局与「只有 48 字节」的约束
 
-| 地址 | 内容 | 由谁写 |
+| 地址 | 内容 | 写入者 |
 | --- | --- | --- |
 | `0x721000800fd0` ~ `0x721000800fdf` | `expression[16]` | `gets()` |
 | `0x721000800fe0` ~ `0x721000800fe7` | saved `rbp` | `gets()`（溢出时） |
@@ -539,11 +539,9 @@ x86-64 SysV ABI 规定：**函数入口处 `rsp + 8` 必须是 16 的倍数**，
 也就是在 `call` 指令执行时 `rsp` 必须 16 字节对齐。`grade_eval` 内部的 `printf`
 会在 SSE 路径上使用 `movaps`，一旦栈错位就会在 `printf` 里 `SIGSEGV`。
 
-本机实测（`gdb -q ./dark-calc-nx` + `b *0x401978`）进入 `grade_eval` 时
+实测（`gdb -q ./dark-calc-nx` + `b *0x401978`）进入 `grade_eval` 时
 `rsp % 16 == 8`，对齐正确，因此链可以原样使用。
-若换一台机器 / 换一个 glibc 后崩溃在 `printf` 里，只需在链首插一个 `ret` gadget
-（`0x4018c7`）把 `rsp` 再挪 8 字节即可——`payload_rop.py` 中保留了
-`NEED_ALIGN_RET` 开关，改成 `True` 就能复现这种「补一个 ret」的写法。
+
 
 ### 6.5 验证
 
@@ -578,7 +576,9 @@ struct log_frame {
   char pad[8];
 };
 ```
-
+```bash
+objdump -d -M intel dark-log | sed -n '/<input>:/,/^$/p'`
+```
 `input()` 里 `sub rsp, 0x120`，反汇编给出的实际布局（相对于 `input` 的 `rbp`）：
 
 | 偏移 | 内容 | 说明 |
@@ -591,7 +591,7 @@ struct log_frame {
 | `rbp+0x000` | saved `rbp` | |
 | `rbp+0x008` | **返回地址** | |
 
-如果直接用 `gets()` 一路写到返回地址，必然先写坏 canary，函数末尾的
+如果直接用 `gets()` 一路写到返回地址，函数末尾的
 `xor rax, [fs:0x28]; je ...; call __stack_chk_fail` 会让进程直接终止。
 
 ### 7.2 绕过思路：让程序自己「跨过」canary
@@ -661,7 +661,7 @@ Log saved.
 
 ### 7.5 思考：如何重排局部变量才能让这种利用失效？
 
-**核心问题在于「`len` 与 `expression` 是同一结构体里紧邻的字段」**
+**核心在于「`len` 与 `expression` 是同一结构体里紧邻的字段」**
 ——攻击者溢出缓冲区时顺手就能改掉 `len`，而 `len` 又被用作**第二次写的偏移**，
 从而获得了「跳过 canary、写到任意位置」的能力。
 
@@ -691,20 +691,10 @@ struct log_frame {
    或者干脆用 `fgets(f.expression, sizeof f.expression, stdin)` 读取输入，
    从源头上消除 `gets()` 这个无界写。
 
-这三点合起来正好体现了 Stack Protector 的设计意图：**canary 只有紧贴缓冲区才有效**，
-一旦缓冲区与 canary 之间还夹着可被间接利用的数据（如长度、指针、函数指针），
-保护就可能被绕开。
 
 ---
 
-## 8. 附录
-
-| 文件 | 作用 |
-| --- | --- |
-| `payload.py` | 任务 3：`dark-calc` 溢出执行 `./malware` |
-| `payload_dark.py` | 任务 5：`dark-calc` 栈上 shellcode 调用 `grade_eval(4)` |
-| `payload_rop.py` | 任务 6：`dark-calc-nx` ROP 调用 `grade_eval(4)` |
-| `payload_canary.py` | 任务 7：`dark-log` 利用 `len` 绕过 canary |
+## 8. 总验证
 
 ```bash
 cd attack
